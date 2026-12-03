@@ -1,0 +1,1135 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>植物大战僵尸 · Canvas 复刻</title>
+<style>
+  html,body{margin:0;padding:0;height:100%;background:#1b2a1b;display:flex;align-items:center;justify-content:center;font-family:"PingFang SC","Microsoft YaHei",sans-serif;}
+  canvas{background:#3e7a3e;border-radius:10px;box-shadow:0 12px 40px rgba(0,0,0,.5);cursor:crosshair;}
+</style>
+</head>
+<body>
+<canvas id="cv" width="1000" height="680"></canvas>
+<script>
+'use strict';
+/* ============================================================
+ * 植物大战僵尸 · 单文件 Canvas 复刻
+ * 组织结构：Game（状态机）+ 实体类（Plant / Zombie / Projectile / Sun / 粒子）
+ * ============================================================ */
+
+/* ---------------- 基础常量 ---------------- */
+const canvas = document.getElementById('cv');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+const TAU = Math.PI * 2;
+const ROWS = 5, COLS = 9, CW = 90, CH = 92, GX = 90, GY = 200;
+const GW = COLS * CW, GH = ROWS * CH;
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+function rr(x, y, w, h, r) {
+  ctx.beginPath();
+  if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h);
+}
+
+/* ---------------- 植物定义（20 种） ---------------- */
+const PDEFS = [
+  { id:'sunflower', name:'向日葵',   emoji:'🌻', cost:50,  cd:7500,  hp:80,  color:'#e8b93c' },
+  { id:'peashooter',name:'豌豆射手', emoji:'🌱', cost:100, cd:7500,  hp:80,  color:'#58a04c' },
+  { id:'wallnut',   name:'坚果墙',   emoji:'🥜', cost:50,  cd:18000, hp:800, color:'#a8763e' },
+  { id:'snowpea',   name:'寒冰射手', emoji:'❄️', cost:175, cd:7500,  hp:80,  color:'#6db6d9' },
+  { id:'cherry',    name:'樱桃炸弹', emoji:'🍒', cost:150, cd:30000, hp:300, color:'#c73e4e' },
+  { id:'repeater',  name:'双发射手', emoji:'🌿', cost:200, cd:7500,  hp:80,  color:'#3f8f3f' },
+  { id:'potato',    name:'土豆雷',   emoji:'🥔', cost:25,  cd:20000, hp:80,  color:'#b0955a' },
+  { id:'chomper',   name:'大嘴花',   emoji:'👄', cost:150, cd:10000, hp:80,  color:'#8e4f9e' },
+  { id:'torchwood', name:'火炬树桩', emoji:'🔥', cost:175, cd:10000, hp:120, color:'#7a5230' },
+  { id:'cactus',    name:'仙人掌',   emoji:'🌵', cost:125, cd:7500,  hp:100, color:'#4e9e6a' },
+  { id:'kernel',    name:'玉米投手', emoji:'🌽', cost:100, cd:7500,  hp:80,  color:'#d9b93c' },
+  { id:'melon',     name:'西瓜投手', emoji:'🍉', cost:300, cd:12000, hp:80,  color:'#3e7a4e' },
+  { id:'cabbage',   name:'卷心菜',   emoji:'🥬', cost:100, cd:7500,  hp:80,  color:'#7ab84e' },
+  { id:'spikeweed', name:'地刺',     emoji:'🦔', cost:100, cd:10000, hp:300, color:'#6e6e5a' },
+  { id:'magnet',    name:'磁力菇',   emoji:'🧲', cost:100, cd:12000, hp:80,  color:'#9e5a4e' },
+  { id:'starfruit', name:'杨桃',     emoji:'⭐', cost:175, cd:10000, hp:80,  color:'#d9a83c' },
+  { id:'sunshroom', name:'阳光菇',   emoji:'🍄', cost:25,  cd:5000,  hp:80,  color:'#c9a86a' },
+  { id:'fume',      name:'大喷菇',   emoji:'💨', cost:150, cd:10000, hp:80,  color:'#7a6a9e' },
+  { id:'threepeater',name:'三线射手',emoji:'🍀', cost:325, cd:10000, hp:80,  color:'#4caf6d' },
+  { id:'jalapeno',  name:'火爆辣椒', emoji:'🌶️', cost:125, cd:30000, hp:300, color:'#d94e2e' },
+];
+const PDEF_BY_ID = Object.fromEntries(PDEFS.map(p => [p.id, p]));
+
+/* ---------------- 僵尸定义（15 种） ---------------- */
+const ZDEFS = {
+  normal:  { name:'普通僵尸',   hp:200,  speed:16, dmg:20 },
+  flag:    { name:'旗帜僵尸',   hp:200,  speed:26, dmg:20, acc:'flag' },
+  cone:    { name:'路障僵尸',   hp:200,  speed:16, dmg:20, acc:'cone',   armor:370 },
+  bucket:  { name:'铁桶僵尸',   hp:200,  speed:16, dmg:20, acc:'bucket', armor:1100, metal:true },
+  news:    { name:'读报僵尸',   hp:200,  speed:16, dmg:20, acc:'news',   armor:150, rageSpeed:48 },
+  pole:    { name:'撑杆僵尸',   hp:500,  speed:30, dmg:20, acc:'pole',   metal:true },
+  football:{ name:'橄榄球僵尸', hp:200,  speed:28, dmg:20, acc:'helmet', armor:1400, metal:true },
+  door:    { name:'铁门僵尸',   hp:200,  speed:14, dmg:20, acc:'door',   armor:1100, metal:true },
+  dance:   { name:'舞王僵尸',   hp:500,  speed:14, dmg:20, acc:'dance' },
+  backup:  { name:'伴舞僵尸',   hp:200,  speed:12, dmg:20 },
+  imp:     { name:'小鬼僵尸',   hp:120,  speed:36, dmg:20, scale:0.6 },
+  zomboni: { name:'冰车僵尸',   hp:1350, speed:11, dmg:0,  acc:'zomboni', crush:true },
+  digger:  { name:'矿工僵尸',   hp:300,  speed:20, dmg:20, acc:'pick',   metal:true, dig:true },
+  pogo:    { name:'跳跳僵尸',   hp:500,  speed:26, dmg:20, acc:'pogo',   metal:true },
+  garg:    { name:'巨人僵尸',   hp:3000, speed:10, dmg:0,  acc:'garg',   crush:true, scale:1.5 },
+};
+
+/* ---------------- 波次配置 ---------------- */
+const WAVES = [
+  { count:6,  interval:7,   pool:[['normal',70],['cone',30]] },
+  { count:10, interval:6,   pool:[['normal',40],['cone',30],['bucket',15],['news',15]] },
+  { count:20, interval:3,   banner:true, pool:[['normal',28],['cone',24],['bucket',14],['news',10],['pole',9],['door',9],['pogo',6]] },
+  { count:24, interval:3.5, pool:[['cone',24],['bucket',18],['football',12],['door',10],['dance',9],['digger',9],['zomboni',6],['imp',12]], finale:'garg' },
+];
+function pickWeighted(pool) {
+  let s = 0; for (const [, w] of pool) s += w;
+  let r = Math.random() * s;
+  for (const [t, w] of pool) { r -= w; if (r <= 0) return t; }
+  return pool[0][0];
+}
+function buildSpawnList(w) {
+  const list = [{ t: 0.5, type: 'flag' }];
+  let t = 3;
+  for (let i = 0; i < w.count; i++) {
+    list.push({ t, type: pickWeighted(w.pool) });
+    t += w.interval * rand(0.7, 1.15);
+  }
+  if (w.finale) list.push({ t: t + 3, type: w.finale });
+  return list;
+}
+
+/* ============================================================
+ * 实体类
+ * ============================================================ */
+
+/* ---------------- 阳光 ---------------- */
+class SunDrop {
+  constructor(x, y, value, fromSky) {
+    this.x = x; this.y = fromSky ? -24 : y - 10;
+    this.targetY = y; this.value = value;
+    this.r = value >= 25 ? 21 : 15;
+    this.vy = fromSky ? 42 : -70;
+    this.fromSky = fromSky;
+    this.landed = false; this.life = 11; this.t = rand(0, 10); this.dead = false;
+  }
+  update(dt) {
+    this.t += dt;
+    if (!this.landed) {
+      if (this.fromSky) {
+        this.y += this.vy * dt;
+        if (this.y >= this.targetY) { this.y = this.targetY; this.landed = true; }
+      } else {
+        this.vy += 260 * dt; this.y += this.vy * dt;
+        if (this.y >= this.targetY) { this.y = this.targetY; this.landed = true; }
+      }
+    } else {
+      this.life -= dt;
+      if (this.life <= 0) this.dead = true;
+    }
+  }
+  draw() {
+    const a = this.life < 2.5 ? Math.max(0, this.life / 2.5) : 1;
+    const pulse = 1 + Math.sin(this.t * 3) * 0.08;
+    ctx.save(); ctx.globalAlpha = a;
+    ctx.translate(this.x, this.y); ctx.scale(pulse, pulse);
+    ctx.strokeStyle = 'rgba(255,210,60,0.85)'; ctx.lineWidth = 2.5;
+    for (let i = 0; i < 8; i++) {
+      const ang = this.t * 0.6 + i * TAU / 8;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * (this.r + 2), Math.sin(ang) * (this.r + 2));
+      ctx.lineTo(Math.cos(ang) * (this.r + 8), Math.sin(ang) * (this.r + 8));
+      ctx.stroke();
+    }
+    const g = ctx.createRadialGradient(0, 0, 2, 0, 0, this.r);
+    g.addColorStop(0, '#fff6c8'); g.addColorStop(0.6, '#ffd94e'); g.addColorStop(1, '#f0a832');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(0, 0, this.r, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+}
+
+/* ---------------- 子弹 ---------------- */
+class Projectile {
+  constructor(o) {
+    Object.assign(this, {
+      x: 0, y: 0, row: 0, speed: 380, dmg: 20, type: 'pea',
+      slow: 0, stun: 0, splash: 0, pierce: 1, hitSet: null, torched: false, dead: false, t: 0,
+    }, o);
+  }
+  update(dt, g) {
+    this.t += dt;
+    this.x += this.speed * dt;
+    if (this.x > GX + GW + 90 || this.x < GX - 70) { this.dead = true; return; }
+    // 火炬树桩：豌豆/冰豆穿过后变成火球（伤害翻倍）
+    if ((this.type === 'pea' || this.type === 'ice') && !this.torched) {
+      const tp = g.plantNearX(this.row, this.x, p => p.def.id === 'torchwood');
+      if (tp) { this.type = 'fire'; this.dmg *= 2; this.slow = 0; this.torched = true; }
+    }
+    for (const z of g.zombies) {
+      if (z.dead || z.row !== this.row || z.underground) continue;
+      if (Math.abs(z.x - this.x) < 26) {
+        if (this.hitSet && this.hitSet.has(z)) continue;
+        g.hitZombie(z, this);
+        if (this.pierce > 1) {
+          this.pierce--;
+          if (!this.hitSet) this.hitSet = new Set();
+          this.hitSet.add(z);
+        } else { this.dead = true; }
+        break;
+      }
+    }
+  }
+  draw() {
+    ctx.save(); ctx.translate(this.x, this.y);
+    switch (this.type) {
+      case 'pea':   ctx.fillStyle = '#6ed04e'; ctx.beginPath(); ctx.arc(0, 0, 6, 0, TAU); ctx.fill(); break;
+      case 'ice':   ctx.fillStyle = '#7ec9f0'; ctx.beginPath(); ctx.arc(0, 0, 6, 0, TAU); ctx.fill();
+                    ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.beginPath(); ctx.arc(-2, -2, 2.4, 0, TAU); ctx.fill(); break;
+      case 'fire':  ctx.fillStyle = '#f08a2e'; ctx.beginPath(); ctx.arc(0, 0, 7.5, 0, TAU); ctx.fill();
+                    ctx.fillStyle = '#ffd94e'; ctx.beginPath(); ctx.arc(0, 0, 3.6, 0, TAU); ctx.fill(); break;
+      case 'star':  ctx.rotate(this.t * 6); ctx.fillStyle = '#ffd94e';
+                    ctx.font = '16px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('⭐', 0, 0); break;
+      case 'kernel':ctx.fillStyle = '#f0d24e'; rr(-6, -5, 12, 10, 4); ctx.fill(); break;
+      case 'butter':ctx.fillStyle = '#fff2b0'; rr(-7, -6, 14, 12, 3); ctx.fill();
+                    ctx.strokeStyle = '#d9b93c'; ctx.lineWidth = 1.5; ctx.stroke(); break;
+      case 'melon': ctx.fillStyle = '#3e8f4e'; ctx.beginPath(); ctx.arc(0, 0, 9, 0, TAU); ctx.fill();
+                    ctx.strokeStyle = '#2e6e3e'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(0, 0, 9, 0.4, 2.4); ctx.stroke(); break;
+      case 'cabbage':ctx.fillStyle = '#9ed06a'; ctx.beginPath(); ctx.arc(0, 0, 8, 0, TAU); ctx.fill();
+                    ctx.strokeStyle = '#6ea84e'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.arc(0, 0, 5, 0, TAU); ctx.stroke(); break;
+    }
+    ctx.restore();
+  }
+}
+
+/* ---------------- 植物 ---------------- */
+class Plant {
+  constructor(def, row, col) {
+    this.def = def; this.row = row; this.col = col;
+    this.x = GX + col * CW + CW / 2;
+    this.y = GY + row * CH + CH / 2;
+    this.hp = def.hp; this.maxHp = def.hp;
+    this.t = rand(0, 10); this.timer = 0; this.dead = false;
+    this.state = {};
+    if (def.id === 'potato') { this.state.armT = 14; this.state.armed = false; }
+    if (def.id === 'cherry') this.state.fuse = 1.0;
+    if (def.id === 'jalapeno') this.state.fuse = 0.6;
+    if (def.id === 'sunflower' || def.id === 'sunshroom') this.timer = 4; // 首次产阳光较快
+    if (def.id === 'magnet') this.timer = 6;
+  }
+  /* 前方是否有可攻击目标 */
+  hasTarget(g, dir = 1, range = Infinity) {
+    for (const z of g.zombies) {
+      if (z.dead || z.row !== this.row || z.underground) continue;
+      const dx = z.x - this.x;
+      if (dir > 0 ? (dx > 6 && dx < range) : (dx < -6)) {
+        if (z.x > GX - 60 && z.x < GX + GW + 100) return true;
+      }
+    }
+    return false;
+  }
+  update(dt, g) {
+    this.t += dt;
+    const id = this.def.id;
+    switch (id) {
+      case 'sunflower': case 'sunshroom': {
+        this.timer -= dt;
+        if (this.timer <= 0) {
+          const val = id === 'sunflower' ? 25 : 15;
+          g.suns.push(new SunDrop(this.x + rand(-14, 14), this.y + 6, val, false));
+          this.timer = 9;
+        }
+        break;
+      }
+      case 'peashooter': this.shoot(dt, g, 1.4, () => g.addProj({ x: this.x + 22, y: this.y - 8, row: this.row, type: 'pea', dmg: 20 })); break;
+      case 'repeater':   this.shoot(dt, g, 0.7, () => g.addProj({ x: this.x + 22, y: this.y - 8, row: this.row, type: 'pea', dmg: 20 })); break;
+      case 'snowpea':    this.shoot(dt, g, 1.4, () => g.addProj({ x: this.x + 22, y: this.y - 8, row: this.row, type: 'ice', dmg: 20, slow: 4 })); break;
+      case 'cactus':     this.shoot(dt, g, 1.5, () => g.addProj({ x: this.x + 22, y: this.y - 12, row: this.row, type: 'pea', dmg: 20, pierce: 3 })); break;
+      case 'kernel': this.shoot(dt, g, 2.2, () => {
+        const butter = Math.random() < 0.25;
+        g.addProj({ x: this.x + 18, y: this.y - 14, row: this.row, speed: 300, dmg: butter ? 40 : 20, type: butter ? 'butter' : 'kernel', stun: butter ? 3 : 0 });
+      }); break;
+      case 'melon':   this.shoot(dt, g, 2.8, () => g.addProj({ x: this.x + 18, y: this.y - 16, row: this.row, speed: 300, type: 'melon', dmg: 80, splash: 35 })); break;
+      case 'cabbage': this.shoot(dt, g, 2.0, () => g.addProj({ x: this.x + 18, y: this.y - 14, row: this.row, speed: 300, type: 'cabbage', dmg: 40 })); break;
+      case 'threepeater': this.shoot(dt, g, 1.5, () => {
+        for (const r of [this.row - 1, this.row, this.row + 1]) {
+          if (r < 0 || r >= ROWS) continue;
+          g.addProj({ x: this.x + 20, y: GY + r * CH + CH / 2 - 8, row: r, type: 'pea', dmg: 20 });
+        }
+      }, () => this.hasTarget3(g)); break;
+      case 'starfruit': this.shoot(dt, g, 1.6, () => {
+        g.addProj({ x: this.x + 16, y: this.y, row: this.row, speed: 340, type: 'star', dmg: 20 });
+        g.addProj({ x: this.x - 16, y: this.y, row: this.row, speed: -340, type: 'star', dmg: 20 });
+        if (this.row > 0) g.addProj({ x: this.x + 10, y: GY + (this.row - 1) * CH + CH / 2, row: this.row - 1, speed: 340, type: 'star', dmg: 20 });
+        if (this.row < ROWS - 1) g.addProj({ x: this.x + 10, y: GY + (this.row + 1) * CH + CH / 2, row: this.row + 1, speed: 340, type: 'star', dmg: 20 });
+      }, () => this.hasTargetStar(g)); break;
+      case 'fume': {
+        this.timer -= dt;
+        if (this.timer <= 0) {
+          const zs = g.zombies.filter(z => !z.dead && !z.underground && z.row === this.row && z.x > this.x && z.x < this.x + 4 * CW);
+          if (zs.length) {
+            for (const z of zs) g.damageZombie(z, 25);
+            g.fumePuff(this.x, this.y, this.row);
+            this.timer = 1.6;
+          } else this.timer = 0.2;
+        }
+        break;
+      }
+      case 'spikeweed': {
+        this.timer -= dt;
+        if (this.timer <= 0) {
+          for (const z of g.zombies) {
+            if (z.dead || z.underground || z.row !== this.row) continue;
+            if (z.type === 'pogo' && !z.pogoOff) continue;
+            if (Math.abs(z.x - this.x) < 40) g.damageZombie(z, 20);
+          }
+          this.timer = 0.5;
+        }
+        break;
+      }
+      case 'cherry': {
+        this.state.fuse -= dt;
+        if (this.state.fuse <= 0) {
+          g.explode(this.x, this.y, this.row, 1.5 * CW, 1, 1800);
+          this.dead = true;
+        }
+        break;
+      }
+      case 'jalapeno': {
+        this.state.fuse -= dt;
+        if (this.state.fuse <= 0) {
+          g.explode(this.x, this.y, this.row, GW, 0, 1800);
+          this.dead = true;
+        }
+        break;
+      }
+      case 'potato': {
+        if (!this.state.armed) {
+          this.state.armT -= dt;
+          if (this.state.armT <= 0) this.state.armed = true;
+        } else {
+          for (const z of g.zombies) {
+            if (z.dead || z.underground || z.row !== this.row) continue;
+            if (Math.abs(z.x - this.x) < 30) {
+              g.explode(this.x, this.y, this.row, 60, 0, 1800);
+              this.dead = true;
+              break;
+            }
+          }
+        }
+        break;
+      }
+      case 'chomper': {
+        if (this.state.chewing > 0) { this.state.chewing -= dt; break; }
+        this.timer -= dt;
+        if (this.timer > 0) break;
+        for (const z of g.zombies) {
+          if (z.dead || z.underground || z.row !== this.row) continue;
+          const dx = z.x - this.x;
+          if (dx > 0 && dx < 1.3 * CW) {
+            if (z.def.crush) { g.damageZombie(z, 40); this.timer = 1.5; }
+            else { g.killZombie(z); this.state.chewing = 20; }
+            g.burst(this.x + 40, this.y, '#8e4f9e', 10);
+            break;
+          }
+        }
+        if (this.timer <= 0) this.timer = 0.2;
+        break;
+      }
+      case 'magnet': {
+        this.timer -= dt;
+        if (this.timer <= 0) {
+          let best = null, bd = Infinity;
+          for (const z of g.zombies) {
+            if (z.dead || !z.metal) continue;
+            const d = Math.hypot(z.x - this.x, (z.row - this.row) * CH);
+            if (d < 3.2 * CW && d < bd) { bd = d; best = z; }
+          }
+          if (best) { best.demetalize(g); g.burst(best.x, best.y - 30, '#c0c8d0', 8); this.timer = 12; }
+          else this.timer = 0.5;
+        }
+        break;
+      }
+      case 'torchwood': {
+        if (Math.random() < dt * 8) g.burst(this.x + rand(-6, 6), this.y - 26, '#f08a2e', 1, 30);
+        break;
+      }
+    }
+  }
+  shoot(dt, g, rate, fire, cond) {
+    this.timer -= dt;
+    if (this.timer > 0) return;
+    const ok = cond ? cond() : this.hasTarget(g);
+    if (ok) { fire(); this.timer = rate; }
+    else this.timer = 0.15;
+  }
+  hasTarget3(g) {
+    for (const z of g.zombies) {
+      if (z.dead || z.underground) continue;
+      if (Math.abs(z.row - this.row) <= 1 && z.x > this.x + 6 && z.x < GX + GW + 100) return true;
+    }
+    return false;
+  }
+  hasTargetStar(g) {
+    for (const z of g.zombies) {
+      if (z.dead || z.underground) continue;
+      if (Math.abs(z.row - this.row) <= 1 && Math.abs(z.x - this.x) > 6) return true;
+    }
+    return false;
+  }
+  draw(g) {
+    const id = this.def.id;
+    const pulse = 1 + Math.sin(this.t * 2.2) * 0.03;
+    ctx.save(); ctx.translate(this.x, this.y);
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.beginPath(); ctx.ellipse(0, 28, 26, 8, 0, 0, TAU); ctx.fill();
+    if (id === 'spikeweed') {
+      ctx.fillStyle = '#5a5a48';
+      ctx.beginPath(); ctx.ellipse(0, 18, 32, 10, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#8a8a70';
+      for (let i = -3; i <= 3; i++) {
+        const sx = i * 8;
+        ctx.beginPath(); ctx.moveTo(sx - 4, 16); ctx.lineTo(sx, 2 + Math.sin(this.t * 3 + i) * 2); ctx.lineTo(sx + 4, 16); ctx.fill();
+      }
+      ctx.font = '20px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(this.def.emoji, 0, 10);
+      ctx.restore(); this.drawHpBar(); return;
+    }
+    if (id === 'potato' && !this.state.armed) {
+      ctx.globalAlpha = 0.75;
+      ctx.fillStyle = '#7a6a4a';
+      ctx.beginPath(); ctx.ellipse(0, 14, 22, 12, 0, 0, TAU); ctx.fill();
+      ctx.font = '18px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(this.def.emoji, 0, 8);
+      ctx.restore(); this.drawHpBar(); return;
+    }
+    let scale = 26 * pulse;
+    if (id === 'cherry' || id === 'jalapeno') scale *= 1 + (1 - this.state.fuse) * 0.25;
+    if (id === 'chomper' && this.state.chewing > 0) scale *= 1.15 + Math.sin(this.t * 6) * 0.04;
+    if ((id === 'cherry' || id === 'jalapeno') && Math.sin(this.t * 18) > 0.3) {
+      ctx.fillStyle = 'rgba(255,80,60,0.35)';
+      ctx.beginPath(); ctx.arc(0, 0, scale + 8, 0, TAU); ctx.fill();
+    }
+    ctx.fillStyle = this.def.color;
+    ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(0, 0, scale, 0, TAU); ctx.fill(); ctx.stroke();
+    ctx.font = '30px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(this.def.emoji, 0, 1);
+    if (id === 'magnet' && this.timer <= 0.6) {
+      ctx.strokeStyle = 'rgba(220,80,80,0.6)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(0, 0, 32 + Math.sin(this.t * 5) * 3, 0, TAU); ctx.stroke();
+    }
+    ctx.restore();
+    this.drawHpBar();
+  }
+  drawHpBar() {
+    if (this.hp >= this.maxHp) return;
+    const w = 44, pct = clamp(this.hp / this.maxHp, 0, 1);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)'; rr(this.x - w / 2, this.y + 32, w, 5, 2); ctx.fill();
+    ctx.fillStyle = pct > 0.5 ? '#5ec94e' : (pct > 0.25 ? '#e8b93c' : '#d94e2e');
+    rr(this.x - w / 2, this.y + 32, w * pct, 5, 2); ctx.fill();
+  }
+}
+
+/* ---------------- 僵尸 ---------------- */
+class Zombie {
+  constructor(type, row, x) {
+    const d = ZDEFS[type];
+    this.type = type; this.def = d; this.row = row;
+    this.x = x; this.y = GY + row * CH + CH * 0.52;
+    this.base = d.hp;                       // 本体血量
+    this.hp = d.hp + (d.armor || 0);        // 总血量 = 本体 + 护甲
+    this.maxHp = this.hp;
+    this.speed = d.speed; this.dmg = d.dmg || 20;
+    this.metal = !!d.metal;
+    this.slowT = 0; this.stunT = 0; this.flashT = 0;
+    this.state = 'walk'; this.biteT = 0;
+    this.jumped = false; this.pogoOff = false;
+    this.underground = !!d.dig; this.dir = -1;
+    this.thrown = false; this.helpers = 0; this.helpT = 6;
+    this.smashT = 0; this.t = rand(0, 10); this.dead = false;
+    this.scale = d.scale || 1;
+  }
+  hasArmor() { return this.hp > this.base; }
+  demetalize(g) {
+    this.metal = false;
+    this.hp = Math.min(this.hp, this.base); // 铁桶/头盔/铁门直接失效
+    if (this.type === 'pole') { this.jumped = true; this.speed = 16; }
+    if (this.type === 'pogo') { this.pogoOff = true; this.speed = 16; }
+    if (this.type === 'digger' && this.underground) { this.underground = false; this.dir = 1; }
+  }
+  update(dt, g) {
+    this.t += dt;
+    if (this.flashT > 0) this.flashT -= dt;
+    if (this.stunT > 0) { this.stunT -= dt; return; }
+    if (this.slowT > 0) this.slowT -= dt;
+    const sp = (this.slowT > 0 ? 0.5 : 1) * this.speed;
+
+    // 矿工：地下潜行到最左列后出土，向右走
+    if (this.underground) {
+      this.x -= sp * dt;
+      if (this.x <= GX + CW * 0.6) { this.underground = false; this.dir = 1; }
+      return;
+    }
+    if (this.dir === 1) { // 出土矿工向右啃植物
+      const p = g.plantNearX(this.row, this.x + 26, pl => pl.def.id !== 'spikeweed');
+      if (p) {
+        this.biteT -= dt;
+        if (this.biteT <= 0) { p.hp -= this.dmg; this.biteT = 0.5; if (p.hp <= 0) g.killPlant(p); }
+      } else this.x += sp * dt;
+      if (this.x > GX + GW + 80) this.dead = true; // 走出右侧离场
+      return;
+    }
+
+    const target = g.plantNearX(this.row, this.x - 24, pl => pl.def.id !== 'spikeweed' || this.def.crush);
+
+    if (this.def.crush) {
+      if (target) {
+        if (this.type === 'zomboni' && target.def.id === 'spikeweed') { g.killZombie(this); return; } // 地刺爆胎
+        this.smashT += dt;
+        if (this.smashT > 0.8) { g.killPlant(target); g.burst(target.x, target.y, '#8a6a4a', 8); this.smashT = 0; }
+      } else { this.smashT = 0; this.x -= sp * dt; }
+    } else if (this.type === 'pogo' && !this.pogoOff) {
+      this.x -= sp * dt; // 跳跳：越过植物直捣黄龙
+    } else if (this.type === 'pole' && !this.jumped && target) {
+      this.x -= CW * 1.15; this.jumped = true; this.speed = 16;
+      g.burst(this.x, this.y - 40, '#c0c8d0', 6);
+    } else if (target) {
+      this.state = 'eat';
+      this.biteT -= dt;
+      if (this.biteT <= 0) {
+        target.hp -= this.dmg; this.biteT = 0.5;
+        if (target.hp <= 0) g.killPlant(target);
+      }
+    } else {
+      this.state = 'walk';
+      this.x -= sp * dt;
+    }
+
+    // 读报：报纸掉了之后暴怒加速
+    if (this.type === 'news' && !this.hasArmor()) this.speed = this.def.rageSpeed;
+    // 巨人半血丢小鬼
+    if (this.type === 'garg' && !this.thrown && this.hp < this.maxHp * 0.5) {
+      this.thrown = true;
+      g.spawnZombie('imp', this.row, Math.max(GX + CW * 2, this.x - CW * 2.5));
+    }
+    // 舞王召唤伴舞
+    if (this.type === 'dance' && this.helpers < 2) {
+      this.helpT -= dt;
+      if (this.helpT <= 0) {
+        this.helpers++; this.helpT = 8;
+        g.spawnZombie('backup', this.row, this.x + 55);
+        if (this.row > 0) g.spawnZombie('backup', this.row - 1, this.x + 40);
+        if (this.row < ROWS - 1) g.spawnZombie('backup', this.row + 1, this.x + 40);
+      }
+    }
+    if (this.x < GX - 38) g.zombieReachedEnd(this);
+  }
+  draw() {
+    const bob = this.state === 'walk' ? Math.sin(this.t * 8) * 2.5 : 0;
+    ctx.save();
+    ctx.translate(this.x, this.y + bob);
+    if (this.underground) { // 地下：只画一坨移动的土
+      ctx.fillStyle = '#6a5238';
+      ctx.beginPath(); ctx.ellipse(0, 20, 26, 10, 0, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#8a6a48';
+      ctx.beginPath(); ctx.ellipse(-4, 16, 14, 6, 0, 0, TAU); ctx.fill();
+      ctx.restore(); return;
+    }
+    const sc = this.scale;
+    ctx.scale(sc, sc);
+    // 影子
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath(); ctx.ellipse(0, 34, 24, 7, 0, 0, TAU); ctx.fill();
+    // 冰车：车体
+    if (this.type === 'zomboni') {
+      ctx.fillStyle = '#5a7a9e'; rr(-34, -6, 68, 40, 8); ctx.fill();
+      ctx.strokeStyle = '#3a5a7e'; ctx.lineWidth = 2; rr(-34, -6, 68, 40, 8); ctx.stroke();
+      ctx.fillStyle = '#2a2a2a';
+      ctx.beginPath(); ctx.arc(-18, 36, 8, 0, TAU); ctx.arc(18, 36, 8, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#9ec9e8'; rr(-30, -2, 24, 18, 4); ctx.fill();
+    }
+    // 身体（emoji）
+    const emoji = this.type === 'dance' ? '🕺' : '🧟';
+    ctx.font = `${this.type === 'garg' ? 44 : 38}px sans-serif`;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(emoji, 0, 2);
+    // 装饰物
+    const acc = this.def.acc;
+    if (acc === 'cone' && this.hasArmor()) {
+      ctx.fillStyle = '#e8842e';
+      ctx.beginPath(); ctx.moveTo(-10, -22); ctx.lineTo(0, -44); ctx.lineTo(10, -22); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#b05e1a'; ctx.lineWidth = 2; ctx.stroke();
+    } else if (acc === 'bucket' && this.hasArmor()) {
+      ctx.fillStyle = '#9aa4ae'; rr(-11, -44, 22, 22, 3); ctx.fill();
+      ctx.strokeStyle = '#6a747e'; ctx.lineWidth = 2; rr(-11, -44, 22, 22, 3); ctx.stroke();
+      ctx.fillStyle = '#6a747e'; rr(-11, -27, 22, 4, 2); ctx.fill();
+    } else if (acc === 'helmet' && this.hasArmor()) {
+      ctx.fillStyle = '#3e5a3e';
+      ctx.beginPath(); ctx.arc(0, -22, 14, Math.PI, 0); ctx.fill();
+      rr(-14, -24, 28, 6, 2); ctx.fill();
+      ctx.strokeStyle = '#c0c8d0'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(8, -18); ctx.lineTo(8, -8); ctx.stroke();
+    } else if (acc === 'news' && this.hasArmor()) {
+      ctx.save(); ctx.translate(-18, 10); ctx.rotate(-0.3);
+      ctx.fillStyle = '#e8e4d8'; rr(-2, -10, 20, 26, 2); ctx.fill();
+      ctx.strokeStyle = '#9a968a'; ctx.lineWidth = 1; rr(-2, -10, 20, 26, 2); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(2, -3); ctx.lineTo(14, -3); ctx.moveTo(2, 3); ctx.lineTo(14, 3); ctx.moveTo(2, 9); ctx.lineTo(14, 9); ctx.stroke();
+      ctx.restore();
+    } else if (acc === 'flag') {
+      ctx.strokeStyle = '#8a6a48'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-16, 10); ctx.lineTo(-16, -42); ctx.stroke();
+      ctx.fillStyle = '#d94e2e';
+      ctx.beginPath(); ctx.moveTo(-16, -42); ctx.lineTo(6, -34); ctx.lineTo(-16, -26); ctx.closePath(); ctx.fill();
+    } else if (acc === 'pole' && !this.jumped && this.metal) {
+      ctx.strokeStyle = '#b8a888'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(-14, 34); ctx.lineTo(-22, -34); ctx.stroke();
+    } else if (acc === 'door' && this.hasArmor()) {
+      ctx.fillStyle = 'rgba(140,150,160,0.88)'; rr(-30, -26, 18, 58, 3); ctx.fill();
+      ctx.strokeStyle = '#6a747e'; ctx.lineWidth = 2; rr(-30, -26, 18, 58, 3); ctx.stroke();
+      ctx.fillStyle = '#6a747e'; rr(-27, -20, 12, 12, 2); ctx.fill();
+    } else if (acc === 'pick') {
+      ctx.fillStyle = '#c9a83c';
+      ctx.beginPath(); ctx.arc(0, -26, 11, Math.PI, 0); ctx.fill();
+      ctx.font = '16px sans-serif'; ctx.fillText('⛏️', -20, -20);
+    } else if (acc === 'pogo' && !this.pogoOff) {
+      const hop = Math.abs(Math.sin(this.t * 6)) * 12;
+      ctx.strokeStyle = '#8a8a9a'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.moveTo(0, 20); ctx.lineTo(0, 44 + (12 - hop)); ctx.stroke();
+      ctx.strokeStyle = '#c94e4e'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(-8, 24); ctx.lineTo(8, 24); ctx.stroke();
+    } else if (acc === 'garg') {
+      ctx.font = '26px sans-serif'; ctx.fillText('🪵', -26, -6);
+    }
+    ctx.restore();
+    // 状态效果
+    if (this.slowT > 0) {
+      ctx.save(); ctx.globalAlpha = 0.3; ctx.fillStyle = '#7ec9f0';
+      ctx.beginPath(); ctx.arc(this.x, this.y, 24 * this.scale, 0, TAU); ctx.fill(); ctx.restore();
+    }
+    if (this.stunT > 0) {
+      ctx.save(); ctx.font = '18px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('💫', this.x, this.y - 46 * this.scale); ctx.restore();
+    }
+    if (this.flashT > 0) {
+      ctx.save(); ctx.globalAlpha = this.flashT / 0.08 * 0.5; ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(this.x, this.y, 22 * this.scale, 0, TAU); ctx.fill(); ctx.restore();
+    }
+    // 血条
+    if (this.hp < this.maxHp) {
+      const w = 40 * this.scale, pct = clamp(this.hp / this.maxHp, 0, 1);
+      const bx = this.x - w / 2, by = this.y - 50 * this.scale;
+      ctx.fillStyle = 'rgba(0,0,0,0.5)'; rr(bx, by, w, 5, 2); ctx.fill();
+      ctx.fillStyle = pct > 0.5 ? '#d94e4e' : '#e8a02e';
+      rr(bx, by, w * pct, 5, 2); ctx.fill();
+    }
+  }
+}
+
+/* ============================================================
+ * Game：状态机 + 全局管理
+ * 状态：menu → playing ⇄ paused → win / lose
+ * ============================================================ */
+const BTN_SHOVEL = { x: 876, y: 58, w: 116, h: 40 };
+const BTN_PAUSE  = { x: 876, y: 104, w: 116, h: 40 };
+
+class Game {
+  constructor() {
+    this.state = 'menu';
+    this.reset();
+  }
+  reset() {
+    this.sun = 100;
+    this.time = 0;
+    this.plants = []; this.zombies = []; this.projectiles = [];
+    this.suns = []; this.particles = [];
+    this.grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
+    this.cooldowns = Object.fromEntries(PDEFS.map(p => [p.id, 0]));
+    this.mowers = Array.from({ length: ROWS }, (_, r) => ({
+      row: r, x: GX - 46, y: GY + r * CH + CH / 2, running: false, used: false,
+    }));
+    this.selected = null; this.shovel = false;
+    this.skyT = 7;
+    this.waveIndex = -1; this.wavePhase = 'break'; this.waveBreakT = 12;
+    this.spawnList = []; this.waveElapsed = 0;
+    this.bannerT = 0; this.toastT = 0; this.toastText = '';
+    this.shake = 0; this.mouse = { x: -1, y: -1 };
+  }
+  /* ---------- 状态切换 ---------- */
+  startGame() { this.reset(); this.state = 'playing'; this.toast('先种向日葵攒阳光，准备迎敌！'); }
+  pause()  { if (this.state === 'playing') this.state = 'paused'; }
+  resume() { if (this.state === 'paused') this.state = 'playing'; }
+  win()  { this.state = 'win'; }
+  lose() { this.state = 'lose'; }
+  /* ---------- 提示 ---------- */
+  toast(text, t = 2.2) { this.toastText = text; this.toastT = t; }
+  /* ---------- 查询辅助 ---------- */
+  plantNearX(row, x, filter) {
+    for (const p of this.plants) {
+      if (p.dead || p.row !== row) continue;
+      if (Math.abs(p.x - x) < 42 && (!filter || filter(p))) return p;
+    }
+    return null;
+  }
+  /* ---------- 种植 / 铲除 ---------- */
+  trySelect(def) {
+    if (this.cooldowns[def.id] > 0) { this.toast(`${def.name} 冷却中…`, 1.2); return; }
+    if (this.sun < def.cost) { this.toast('阳光不足！', 1.2); return; }
+    this.selected = this.selected === def.id ? null : def.id;
+    this.shovel = false;
+  }
+  plantAt(row, col) {
+    const def = PDEF_BY_ID[this.selected];
+    if (!def) return;
+    if (this.grid[row][col]) { this.toast('此格已有植物！', 1.2); return; }
+    if (this.sun < def.cost) { this.toast('阳光不足！', 1.2); return; }
+    if (this.cooldowns[def.id] > 0) { this.toast('冷却中…', 1.2); return; }
+    const p = new Plant(def, row, col);
+    this.plants.push(p);
+    this.grid[row][col] = p;
+    this.sun -= def.cost;
+    this.cooldowns[def.id] = def.cd;
+    this.selected = null;
+    this.burst(p.x, p.y, '#7ec94e', 8);
+  }
+  shovelAt(row, col) {
+    const p = this.grid[row][col];
+    if (p) { this.killPlant(p, true); this.burst(p.x, p.y, '#b0955a', 8); }
+    this.shovel = false;
+  }
+  killPlant(p, silent) {
+    p.dead = true;
+    if (this.grid[p.row] && this.grid[p.row][p.col] === p) this.grid[p.row][p.col] = null;
+  }
+  /* ---------- 僵尸 ---------- */
+  spawnZombie(type, row, x) {
+    this.zombies.push(new Zombie(type, row, x ?? GX + GW + 40 + rand(0, 30)));
+  }
+  addProj(o) { this.projectiles.push(new Projectile(o)); }
+  damageZombie(z, dmg) {
+    if (z.dead) return;
+    z.hp -= dmg; z.flashT = 0.08;
+    if (z.hp <= 0) this.killZombie(z);
+  }
+  killZombie(z) {
+    if (z.dead) return;
+    z.dead = true;
+    this.burst(z.x, z.y, '#8a9a6a', 12);
+    if (z.type === 'garg') this.shake = 10;
+  }
+  hitZombie(z, proj) {
+    this.damageZombie(z, proj.dmg);
+    if (z.dead) return;
+    if (proj.slow) z.slowT = Math.max(z.slowT, proj.slow);
+    if (proj.stun) z.stunT = Math.max(z.stunT, proj.stun);
+    if (proj.splash) {
+      for (const o of this.zombies) {
+        if (o === z || o.dead || o.underground || o.row !== z.row) continue;
+        if (Math.abs(o.x - z.x) < CW) this.damageZombie(o, proj.splash);
+      }
+    }
+  }
+  /* ---------- 爆炸 / 特效 ---------- */
+  explode(x, y, row, radiusX, rowSpan, dmg) {
+    for (const z of this.zombies) {
+      if (z.dead || z.underground) continue;
+      if (Math.abs(z.row - row) <= rowSpan && Math.abs(z.x - x) < radiusX) this.damageZombie(z, dmg);
+    }
+    this.shake = 8;
+    for (let i = 0; i < 26; i++) {
+      this.particles.push({
+        x, y, vx: rand(-220, 220), vy: rand(-260, 60),
+        life: rand(0.4, 0.9), maxLife: 0.9,
+        color: ['#f08a2e', '#ffd94e', '#d94e2e', '#fff'][i % 4], r: rand(3, 8),
+      });
+    }
+  }
+  burst(x, y, color, n, spread = 120) {
+    for (let i = 0; i < n; i++) {
+      this.particles.push({
+        x, y, vx: rand(-spread, spread), vy: rand(-spread, spread * 0.5),
+        life: rand(0.3, 0.7), maxLife: 0.7, color, r: rand(2, 5),
+      });
+    }
+  }
+  fumePuff(x, y, row) {
+    for (let i = 0; i < 10; i++) {
+      this.particles.push({
+        x: x + rand(10, 4 * CW), y: y + rand(-18, 18),
+        vx: rand(40, 120), vy: rand(-10, 10),
+        life: rand(0.25, 0.5), maxLife: 0.5, color: 'rgba(180,160,220,0.8)', r: rand(6, 12),
+      });
+    }
+  }
+  /* ---------- 割草机 ---------- */
+  zombieReachedEnd(z) {
+    const m = this.mowers[z.row];
+    if (m.used) { this.lose(); return; }
+    m.running = true;
+  }
+  /* ---------- 波次 ---------- */
+  nextWave() {
+    this.waveIndex++;
+    const w = WAVES[this.waveIndex];
+    this.spawnList = buildSpawnList(w);
+    this.waveElapsed = 0; this.wavePhase = 'active';
+    if (w.banner) this.bannerT = 2.6;
+    else this.toast(`第 ${this.waveIndex + 1} / ${WAVES.length} 波来袭！`);
+  }
+  updateWaves(dt) {
+    if (this.bannerT > 0) this.bannerT -= dt;
+    if (this.wavePhase === 'break') {
+      this.waveBreakT -= dt;
+      if (this.waveBreakT <= 0) this.nextWave();
+    } else {
+      this.waveElapsed += dt;
+      while (this.spawnList.length && this.spawnList[0].t <= this.waveElapsed) {
+        const s = this.spawnList.shift();
+        this.spawnZombie(s.type, Math.floor(rand(0, ROWS)));
+      }
+      if (!this.spawnList.length && this.zombies.length === 0) {
+        if (this.waveIndex >= WAVES.length - 1) this.win();
+        else { this.wavePhase = 'break'; this.waveBreakT = 8; this.toast('这波守住了！稍作休整…'); }
+      }
+    }
+  }
+  /* ---------- 主更新 ---------- */
+  update(dt) {
+    if (this.state !== 'playing') return;
+    this.time += dt;
+    if (this.toastT > 0) this.toastT -= dt;
+    if (this.shake > 0) this.shake = Math.max(0, this.shake - dt * 24);
+    // 冷却
+    for (const id in this.cooldowns) if (this.cooldowns[id] > 0) this.cooldowns[id] -= dt * 1000;
+    // 天上阳光
+    this.skyT -= dt;
+    if (this.skyT <= 0) {
+      this.skyT = rand(7, 10);
+      this.suns.push(new SunDrop(rand(GX + 30, GX + GW - 30), rand(GY + 40, GY + GH - 30), 25, true));
+    }
+    // 实体更新
+    for (const p of this.plants) if (!p.dead) p.update(dt, this);
+    for (const z of this.zombies) if (!z.dead) z.update(dt, this);
+    for (const pr of this.projectiles) if (!pr.dead) pr.update(dt, this);
+    for (const s of this.suns) s.update(dt);
+    for (const pt of this.particles) {
+      pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.vy += 300 * dt; pt.life -= dt;
+    }
+    // 割草机
+    for (const m of this.mowers) {
+      if (!m.running) continue;
+      m.x += 430 * dt;
+      for (const z of this.zombies) {
+        if (z.dead || z.underground || z.row !== m.row) continue;
+        if (Math.abs(z.x - m.x) < 46) this.killZombie(z);
+      }
+      if (m.x > GX + GW + 70) { m.running = false; m.used = true; }
+    }
+    // 清理
+    this.plants = this.plants.filter(p => !p.dead);
+    this.zombies = this.zombies.filter(z => !z.dead);
+    this.projectiles = this.projectiles.filter(p => !p.dead);
+    this.suns = this.suns.filter(s => !s.dead);
+    this.particles = this.particles.filter(p => p.life > 0);
+    this.updateWaves(dt);
+  }
+  /* ---------- 点击 ---------- */
+  onClick(x, y) {
+    if (this.state !== 'playing') {
+      for (const b of this.overlayButtons()) {
+        if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) { this.onButton(b.id); return; }
+      }
+      return;
+    }
+    // 暂停 / 铲子
+    if (this.hitBtn(x, y, BTN_PAUSE)) { this.pause(); return; }
+    if (this.hitBtn(x, y, BTN_SHOVEL)) { this.shovel = !this.shovel; this.selected = null; return; }
+    // 卡片
+    const card = this.cardAt(x, y);
+    if (card) { this.trySelect(card); return; }
+    // 阳光收集（优先于种植）
+    for (let i = this.suns.length - 1; i >= 0; i--) {
+      const s = this.suns[i];
+      if (Math.hypot(s.x - x, s.y - y) < s.r + 8) {
+        this.sun += s.value; s.dead = true;
+        this.burst(s.x, s.y, '#ffd94e', 6, 60);
+        return;
+      }
+    }
+    // 网格
+    if (x >= GX && x < GX + GW && y >= GY && y < GY + GH) {
+      const col = Math.floor((x - GX) / CW), row = Math.floor((y - GY) / CH);
+      if (this.shovel) this.shovelAt(row, col);
+      else if (this.selected) this.plantAt(row, col);
+    }
+  }
+  hitBtn(x, y, b) { return x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h; }
+  cardAt(x, y) {
+    for (let i = 0; i < PDEFS.length; i++) {
+      const r = this.cardRect(i);
+      if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return PDEFS[i];
+    }
+    return null;
+  }
+  cardRect(i) {
+    return { x: 10 + (i % 10) * 86, y: i < 10 ? 8 : 100, w: 82, h: 86 };
+  }
+  overlayButtons() {
+    const cx = W / 2, cy = H / 2;
+    if (this.state === 'menu') return [{ id: 'start', x: cx - 90, y: cy + 60, w: 180, h: 48, text: '开始游戏' }];
+    if (this.state === 'paused') return [
+      { id: 'resume', x: cx - 90, y: cy + 20, w: 180, h: 44, text: '继续游戏' },
+      { id: 'restart', x: cx - 90, y: cy + 76, w: 180, h: 44, text: '重新开始' },
+    ];
+    if (this.state === 'win' || this.state === 'lose') {
+      return [{ id: 'restart', x: cx - 90, y: cy + 50, w: 180, h: 48, text: '再来一局' }];
+    }
+    return [];
+  }
+  onButton(id) {
+    if (id === 'start' || id === 'restart') this.startGame();
+    else if (id === 'resume') this.resume();
+  }
+  /* ============================================================
+   * 绘制
+   * ============================================================ */
+  draw() {
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    if (this.shake > 0) ctx.translate(rand(-this.shake, this.shake) * 0.5, rand(-this.shake, this.shake) * 0.5);
+    this.drawLawn();
+    for (let r = 0; r < ROWS; r++) {
+      this.drawMower(this.mowers[r]);
+      for (const p of this.plants) if (p.row === r) p.draw(this);
+      for (const pr of this.projectiles) if (pr.row === r) pr.draw();
+      for (const z of this.zombies) if (z.row === r) z.draw();
+    }
+    for (const s of this.suns) s.draw();
+    for (const pt of this.particles) {
+      ctx.globalAlpha = clamp(pt.life / pt.maxLife, 0, 1);
+      ctx.fillStyle = pt.color;
+      ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, TAU); ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    this.drawGhost();
+    ctx.restore();
+    this.drawHUD();
+    this.drawToastAndBanner();
+    if (this.state !== 'playing') this.drawOverlay();
+  }
+  drawLawn() {
+    for (let r = 0; r < ROWS; r++) {
+      ctx.fillStyle = r % 2 === 0 ? '#79c24e' : '#6eb545';
+      ctx.fillRect(GX, GY + r * CH, GW, CH);
+    }
+    //  faint 竖纹
+    ctx.fillStyle = 'rgba(255,255,255,0.05)';
+    for (let c = 0; c < COLS; c += 2) ctx.fillRect(GX + c * CW, GY, CW, GH);
+    // 左右边缘
+    ctx.fillStyle = '#5a8a3a'; ctx.fillRect(0, GY, GX, GH);
+    ctx.fillStyle = '#8a7a5a'; ctx.fillRect(GX + GW, GY, W - GX - GW, GH);
+    ctx.strokeStyle = 'rgba(0,0,0,0.12)'; ctx.lineWidth = 1;
+    for (let r = 0; r <= ROWS; r++) { ctx.beginPath(); ctx.moveTo(GX, GY + r * CH); ctx.lineTo(GX + GW, GY + r * CH); ctx.stroke(); }
+    for (let c = 0; c <= COLS; c++) { ctx.beginPath(); ctx.moveTo(GX + c * CW, GY); ctx.lineTo(GX + c * CW, GY + GH); ctx.stroke(); }
+  }
+  drawMower(m) {
+    if (m.used) return;
+    ctx.save(); ctx.translate(m.x, m.y);
+    ctx.fillStyle = '#c94e3e'; rr(-20, -6, 40, 26, 5); ctx.fill();
+    ctx.strokeStyle = '#8a2e22'; ctx.lineWidth = 2; rr(-20, -6, 40, 26, 5); ctx.stroke();
+    ctx.strokeStyle = '#6a6a6a'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(10, -6); ctx.lineTo(20, -26); ctx.stroke();
+    ctx.fillStyle = '#2a2a2a';
+    ctx.beginPath(); ctx.arc(-12, 22, 7, 0, TAU); ctx.arc(12, 22, 7, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#e8e8e8';
+    ctx.beginPath(); ctx.arc(-12, 22, 3, 0, TAU); ctx.arc(12, 22, 3, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+  drawGhost() {
+    if (this.state !== 'playing') return;
+    const { x, y } = this.mouse;
+    if (x < GX || x >= GX + GW || y < GY || y >= GY + GH) return;
+    const col = Math.floor((x - GX) / CW), row = Math.floor((y - GY) / CH);
+    const cx = GX + col * CW, cy = GY + row * CH;
+    if (this.selected) {
+      const def = PDEF_BY_ID[this.selected];
+      const ok = !this.grid[row][col] && this.sun >= def.cost && this.cooldowns[def.id] <= 0;
+      ctx.fillStyle = ok ? 'rgba(255,255,255,0.25)' : 'rgba(220,60,60,0.25)';
+      ctx.fillRect(cx, cy, CW, CH);
+      ctx.globalAlpha = 0.55;
+      ctx.fillStyle = def.color;
+      ctx.beginPath(); ctx.arc(cx + CW / 2, cy + CH / 2, 24, 0, TAU); ctx.fill();
+      ctx.font = '28px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(def.emoji, cx + CW / 2, cy + CH / 2);
+      ctx.globalAlpha = 1;
+    } else if (this.shovel) {
+      ctx.fillStyle = 'rgba(220,180,60,0.3)';
+      ctx.fillRect(cx, cy, CW, CH);
+    }
+  }
+  /* ---------- HUD ---------- */
+  drawHUD() {
+    ctx.fillStyle = '#2e4a26'; ctx.fillRect(0, 0, W, GY - 14);
+    ctx.fillStyle = '#243c1e'; ctx.fillRect(0, GY - 14, W, 14);
+    // 卡片
+    for (let i = 0; i < PDEFS.length; i++) {
+      const def = PDEFS[i], r = this.cardRect(i);
+      const cd = this.cooldowns[def.id];
+      const afford = this.sun >= def.cost;
+      const selected = this.selected === def.id;
+      ctx.fillStyle = afford ? '#e8d8a8' : '#8a8468';
+      rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
+      ctx.strokeStyle = selected ? '#ffd94e' : 'rgba(0,0,0,0.35)';
+      ctx.lineWidth = selected ? 3 : 1.5;
+      rr(r.x, r.y, r.w, r.h, 8); ctx.stroke();
+      ctx.globalAlpha = afford ? 1 : 0.55;
+      ctx.font = '30px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(def.emoji, r.x + r.w / 2, r.y + 28);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#3a2e1a'; ctx.font = '11px sans-serif';
+      ctx.fillText(def.name, r.x + r.w / 2, r.y + 54);
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillStyle = afford ? '#7a5a10' : '#a03828';
+      ctx.fillText(`☀${def.cost}`, r.x + r.w / 2, r.y + 72);
+      // 冷却转圈
+      if (cd > 0) {
+        const pct = clamp(cd / def.cd, 0, 1);
+        ctx.fillStyle = 'rgba(20,20,20,0.55)';
+        rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
+        ctx.fillStyle = 'rgba(255,220,90,0.9)';
+        ctx.beginPath();
+        ctx.moveTo(r.x + r.w / 2, r.y + r.h / 2);
+        ctx.arc(r.x + r.w / 2, r.y + r.h / 2, 26, -Math.PI / 2, -Math.PI / 2 + TAU * (1 - pct));
+        ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.font = 'bold 13px sans-serif';
+        ctx.fillText(Math.ceil(cd / 1000) + 's', r.x + r.w / 2, r.y + r.h / 2);
+      }
+    }
+    // 阳光面板
+    ctx.fillStyle = '#1e3218'; rr(876, 8, 116, 44, 8); ctx.fill();
+    ctx.strokeStyle = '#ffd94e'; ctx.lineWidth = 2; rr(876, 8, 116, 44, 8); ctx.stroke();
+    ctx.font = '26px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText('☀️', 884, 31);
+    ctx.fillStyle = '#ffd94e'; ctx.font = 'bold 22px sans-serif';
+    ctx.fillText(String(this.sun), 916, 31);
+    // 铲子
+    ctx.fillStyle = this.shovel ? '#c9a83c' : '#4a6a3a';
+    rr(BTN_SHOVEL.x, BTN_SHOVEL.y, BTN_SHOVEL.w, BTN_SHOVEL.h, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.4)'; ctx.lineWidth = 2; rr(BTN_SHOVEL.x, BTN_SHOVEL.y, BTN_SHOVEL.w, BTN_SHOVEL.h, 8); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('🪏 铲子', BTN_SHOVEL.x + BTN_SHOVEL.w / 2, BTN_SHOVEL.y + BTN_SHOVEL.h / 2);
+    // 暂停
+    ctx.fillStyle = '#4a6a3a';
+    rr(BTN_PAUSE.x, BTN_PAUSE.y, BTN_PAUSE.w, BTN_PAUSE.h, 8); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.4)'; rr(BTN_PAUSE.x, BTN_PAUSE.y, BTN_PAUSE.w, BTN_PAUSE.h, 8); ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.fillText('⏸ 暂停', BTN_PAUSE.x + BTN_PAUSE.w / 2, BTN_PAUSE.y + BTN_PAUSE.h / 2);
+    // 波次信息
+    ctx.fillStyle = '#cfe8b8'; ctx.font = '13px sans-serif';
+    const waveLabel = this.waveIndex < 0 ? '准备阶段' : `第 ${this.waveIndex + 1}/${WAVES.length} 波`;
+    ctx.fillText(waveLabel, 934, 160);
+    ctx.fillText(`场上僵尸 ${this.zombies.length}`, 934, 178);
+  }
+  drawToastAndBanner() {
+    if (this.toastT > 0 && this.state === 'playing') {
+      ctx.save(); ctx.globalAlpha = clamp(this.toastT, 0, 1);
+      ctx.fillStyle = 'rgba(20,30,16,0.8)';
+      ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const tw = ctx.measureText(this.toastText).width + 36;
+      rr(W / 2 - tw / 2, GY + 8, tw, 34, 8); ctx.fill();
+      ctx.fillStyle = '#e8f0c8';
+      ctx.fillText(this.toastText, W / 2, GY + 25);
+      ctx.restore();
+    }
+    if (this.bannerT > 0) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(120,16,16,0.88)';
+      ctx.fillRect(0, H / 2 - 46, W, 92);
+      ctx.strokeStyle = '#ffb0a0'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(0, H / 2 - 46); ctx.lineTo(W, H / 2 - 46);
+      ctx.moveTo(0, H / 2 + 46); ctx.lineTo(W, H / 2 + 46); ctx.stroke();
+      ctx.fillStyle = '#ffe8d0'; ctx.font = 'bold 38px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('⚠ 一大波僵尸正在接近！ ⚠', W / 2, H / 2);
+      ctx.restore();
+    }
+  }
+  /* ---------- 覆盖层（菜单/暂停/胜负） ---------- */
+  drawOverlay() {
+    ctx.fillStyle = 'rgba(10,18,8,0.72)'; ctx.fillRect(0, 0, W, H);
+    const cx = W / 2, cy = H / 2;
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    if (this.state === 'menu') {
+      ctx.fillStyle = '#ffd94e'; ctx.font = 'bold 52px sans-serif';
+      ctx.fillText('植物大战僵尸', cx, cy - 130);
+      ctx.fillStyle = '#cfe8b8'; ctx.font = '18px sans-serif';
+      ctx.fillText('🌻 点击卡片选植物，再点草坪格子种下；点击阳光收集', cx, cy - 70);
+      ctx.fillText('🧟 撑过全部 4 波进攻即胜利，别让僵尸进家门！', cx, cy - 40);
+      ctx.fillText('💣 樱桃炸弹 3×3 清场 · 🌶️ 火爆辣椒整行清场 · 🧲 磁力菇卸装备', cx, cy - 10);
+    } else if (this.state === 'paused') {
+      ctx.fillStyle = '#ffd94e'; ctx.font = 'bold 44px sans-serif';
+      ctx.fillText('游戏暂停', cx, cy - 50);
+    } else if (this.state === 'win') {
+      ctx.fillStyle = '#ffd94e'; ctx.font = 'bold 52px sans-serif';
+      ctx.fillText('🏆 胜利！', cx, cy - 80);
+      ctx.fillStyle = '#cfe8b8'; ctx.font = '20px sans-serif';
+      ctx.fillText('你成功守住了草坪，僵尸们灰溜溜地撤退了！', cx, cy - 20);
+    } else if (this.state === 'lose') {
+      ctx.fillStyle = '#d94e4e'; ctx.font = 'bold 46px sans-serif';
+      ctx.fillText('🧠 僵尸吃掉了你的脑子！', cx, cy - 80);
+      ctx.fillStyle = '#cfe8b8'; ctx.font = '20px sans-serif';
+      ctx.fillText('再接再厉，多种点向日葵和豌豆射手吧', cx, cy - 20);
+    }
+    for (const b of this.overlayButtons()) {
+      ctx.fillStyle = '#5a8a3a'; rr(b.x, b.y, b.w, b.h, 10); ctx.fill();
+      ctx.strokeStyle = '#ffd94e'; ctx.lineWidth = 2; rr(b.x, b.y, b.w, b.h, 10); ctx.stroke();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 20px sans-serif';
+      ctx.fillText(b.text, b.x + b.w / 2, b.y + b.h / 2);
+    }
+  }
+}
+
+/* ============================================================
+ * 输入 & 主循环
+ * ============================================================ */
+const game = new Game();
+
+function toCanvas(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: (e.clientX - rect.left) * (canvas.width / rect.width),
+    y: (e.clientY - rect.top) * (canvas.height / rect.height),
+  };
+}
+canvas.addEventListener('click', e => {
+  const { x, y } = toCanvas(e);
+  game.onClick(x, y);
+});
+canvas.addEventListener('mousemove', e => {
+  const { x, y } = toCanvas(e);
+  game.mouse.x = x; game.mouse.y = y;
+});
+canvas.addEventListener('contextmenu', e => {
+  e.preventDefault();
+  game.selected = null; game.shovel = false;
+});
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape' || e.key === ' ') {
+    e.preventDefault();
+    if (game.state === 'playing') game.pause();
+    else if (game.state === 'paused') game.resume();
+  }
+});
+
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  game.update(dt);
+  game.draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
